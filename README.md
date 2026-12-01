@@ -200,6 +200,25 @@ sudo systemctl list-units --type=service --state=running # список всех
 sudo systemctl list-units --type=service --state=failed  # показать службы, упавшие с ошибкой
 ```
 
+**Свой юнит systemd:**
+```ini
+# Создать файл службы: sudo nano /etc/systemd/system/myapp.service
+[Unit]
+Description=My Custom App
+After=network.target
+
+[Service]
+User=alex
+WorkingDirectory=/home/alex/myapp
+ExecStart=/usr/bin/python3 /home/alex/myapp/main.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+>**Важно:** После создания или изменения файла .service выполните sudo systemctl daemon-reload и запустите службу с автозагрузкой: sudo systemctl enable --now myapp.
+
 ---
 
 ## Мониторинг процессов
@@ -937,12 +956,21 @@ sudo ln -s /etc/nginx/sites-available/mysite.conf /etc/nginx/sites-enabled/
 sudo rm /etc/nginx/sites-enabled/mysite.conf
 ```
 
-### 3. Базовый шаблон Reverse Proxy (проксирование на Docker/приложение)
+### 3. Базовый шаблон Reverse Proxy (проксирование на Docker/приложение) с SSL и пробросом с 80 на 443.
 
 ```nginx
 server {
     listen 80;
-    server_name example.com ://example.com;
+    server_name example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name example.com;
+    # Укажите пути к вашим SSL-сертификатам и проксируемому порту
+    ssl_certificate /etc/nginx/ssl/server.crt;
+    ssl_certificate_key /etc/nginx/ssl/server.key;
 
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -1213,6 +1241,18 @@ sudo mount -t cifs //servername/directory /mountpoint -o username=user,password=
 ```
 > **Важно:** В `mount -t cifs` адрес сетевой папки пишется через двойной слеш `//servername/directory` (а не через двоеточие, как в NFS).
 
+**Добавить в конец файла /etc/samba/smb.conf (sudo nano /etc/samba/smb.conf)**
+```ini
+[SharedFolder]
+   path = /my/directory/to/share
+   valid users = username
+   read only = no
+   browsable = yes
+   create mask = 0664
+   directory mask = 0775
+```
+> **Важно:** Выдать права на папку в Linux (sudo chown -R username:username /my/directory/to/share), проверьте конфиг командой testparm и перезапустите службу (sudo systemctl restart smbd).
+
 ---
 
 ## Docker и Docker Compose
@@ -1274,6 +1314,18 @@ docker system prune -a        # удалить все неиспользуемы
 
 > Все команды выполняются в папке, где лежит файл `docker-compose.yml`.
 
+**Базовый docker-compose.yml:**
+```yaml
+services:
+  web:
+    image: nginx:alpine
+    container_name: my_web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./html:/usr/share/nginx/html:ro
+```
 ```bash
 docker compose up -d              # поднять все сервисы в фоновом режиме
 docker compose up -d --build      # пересобрать образы и запустить сервисы
