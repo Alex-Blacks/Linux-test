@@ -1154,9 +1154,7 @@ table inet custom_firewall {
 
         # 4. Ловушка для SSH (порт 2222)
         # Пишем в лог не чаще 5 раз в минуту, добавляем в бан и отбрасываем пакет
-        tcp dport 2222 ct state new add @ssh_ratelimit { ip saddr limit rate over 4/minute } \
-            limit rate 5/minute log prefix "NFT_SSH_BAN: " \
-            add @blacklist_v4 { ip saddr } drop
+        tcp dport 2222 ct state new add @ssh_ratelimit { ip saddr limit rate over 4/minute } jump ssh_ban
 
         # 5. Разрешаем легитимный SSH и веб-трафик
         tcp dport 2222 accept
@@ -1167,6 +1165,11 @@ table inet custom_firewall {
 
         # 7. Логируем всё остальное, что дошло до конца цепочки и отбросится по policy drop
         limit rate 5/minute log prefix "NFT_DROP_OTHER: "
+    }
+    # Логирование и бан для ssh ловушки
+    chain ssh_ban {
+        limit rate 4/minute log prefix "NFT_SSH_BAN: "
+        add @blacklist_v4 { ip saddr } drop
     }
 
     # Защита Docker (приоритет -10, выполняется ДО правил Docker)
