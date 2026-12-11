@@ -17,6 +17,7 @@
 10. [Nginx (Веб-сервер и Reverse Proxy)](#nginx-веб-сервер-и-reverse-proxy)
 11. [SSH](#ssh)
 12. [NFTables (Межсетевой экран)](#nftables-межсетевой-экран)
+13. [VPN и маршрутизация (WireGuard, AmneziaWG, OpenVPN, Xray, IPSec)](#vpn-и-маршрутизация-wireguard-amneziawg-openvpn-xray-ipsec)
 14. [SCP (Копирование файлов по SSH)](#scp-копирование-файлов-по-ssh)
 15. [NFS (Сетевая файловая система Linux)](#nfs-сетевая-файловая-система-linux)
 16. [Samba (Общие папки с Windows)](#samba-общие-папки-с-windows)
