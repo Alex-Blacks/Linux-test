@@ -17,11 +17,11 @@
 10. [Nginx (Веб-сервер и Reverse Proxy)](#nginx-веб-сервер-и-reverse-proxy)
 11. [SSH](#ssh)
 12. [NFTables (Межсетевой экран)](#nftables-межсетевой-экран)
-13. [SCP (Копирование файлов по SSH)](#scp-копирование-файлов-по-ssh)
-14. [NFS (Сетевая файловая система Linux)](#nfs-сетевая-файловая-система-linux)
-15. [Samba (Общие папки с Windows)](#samba-общие-папки-с-windows)
-16. [Docker и Docker Compose](#docker-и-docker-compose)
-17. [Git (Система контроля версий)](#git-система-контроля-версий)
+14. [SCP (Копирование файлов по SSH)](#scp-копирование-файлов-по-ssh)
+15. [NFS (Сетевая файловая система Linux)](#nfs-сетевая-файловая-система-linux)
+16. [Samba (Общие папки с Windows)](#samba-общие-папки-с-windows)
+17. [Docker и Docker Compose](#docker-и-docker-compose)
+18. [Git (Система контроля версий)](#git-система-контроля-версий)
 
 ---
 
@@ -1043,6 +1043,425 @@ sudo systemctl restart ssh
 # Если конфиг не применился (актуально для новых версий Ubuntu с socket activation):
 sudo systemctl daemon-reload && sudo systemctl restart ssh.socket
 ```
+
+---
+
+## VPN и маршрутизация (WireGuard, AmneziaWG, OpenVPN, Xray, IPSec)
+
+### 1. Общая подготовка сервера
+
+Включить пересылку пакетов (обязательно для всех VPN):
+
+```bash
+echo "net.ipv4.ip_forward=1" | sudo tee -a /etc/sysctl.conf
+sudo sysctl -p # применить без перезагрузки
+```
+
+> **Важно:** Без `net.ipv4.ip_forward=1` клиенты подключатся к серверу, но трафик в интернет не пойдет.
+
+| Протокол | Интерфейс | Порт | Особенности |
+| :--- | :--- | :--- | :--- |
+| **WireGuard** | `wg0` | UDP 51820 | Работает в ядре Linux (Kernel Space), максимальная скорость, режется DPI. |
+| **AmneziaWG** | `awg0` | UDP 51821 | Форк WireGuard с добавлением мусорных пакетов против DPI. |
+| **OpenVPN** | `tun0` | UDP/TCP 1194 / 443 | Классический VPN (User Space), умеет маскироваться под HTTPS (TCP 443). |
+| **Xray (VLESS+Reality)** | — | TCP 443 | Прокси L5/L7, маскируется под реальный HTTPS-сайт без своего домена. |
+| **IPSec / IKEv2** | `xfrm` | UDP 500, 4500 + ESP | Встроен в Windows, macOS, iOS и Android без сторонних программ. |
+
+---
+
+### 2. WireGuard и схема Site-to-Site
+
+#### Установка и настройка WireGuard
+
+**Установка WireGuard и утилит (Ubuntu / Debian):**
+
+```bash
+sudo apt update && sudo apt install wireguard qrencode -y
+```
+
+- `wireguard` — модуль ядра и утилиты управления (`wg`, `wg-quick`).
+- `qrencode` — утилита для вывода конфига в виде QR-кода (удобно для телефона).
+
+**Генерация ключей сервера и клиента:**
+
+```bash
+umask 077 # задать права 600 по умолчанию для всех создаваемых файлов
+wg genkey | tee /etc/wireguard/server_private.key | wg pubkey > /etc/wireguard/server_public.key
+wg genkey | tee /etc/wireguard/client_private.key | wg pubkey > /etc/wireguard/client_public.key
+```
+
+**Просмотр сгенерированных ключей:**
+
+```bash
+cat /etc/wireguard/server_private.key /etc/wireguard/server_public.key
+cat /etc/wireguard/client_private.key /etc/wireguard/client_public.key
+```
+
+**Конфиг сервера (`sudo nano /etc/wireguard/wg0.conf`):**
+
+```ini
+[Interface]
+Address = 10.0.0.1/24
+ListenPort = 51820
+PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_СЕРВЕРА>
+MTU = 1420
+
+[Peer]
+# Клиент 1 (ПК / ноутбук)
+PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_КЛИЕНТА>
+AllowedIPs = 10.0.0.2/32
+```
+
+- `Address` — внутренний IP-адрес сервера в VPN-сети.
+- `ListenPort` — UDP-порт, который слушает сервер.
+- `MTU = 1420` — размер пакета (защита от фрагментации и зависания сайтов).
+- `AllowedIPs` (на сервере) — какой внутренний IP разрешено использовать этому клиенту.
+
+**Конфиг клиента (`client.conf` для импорта на ПК или телефон):**
+
+```ini
+[Interface]
+PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_КЛИЕНТА>
+Address = 10.0.0.2/24
+DNS = 1.1.1.1
+
+[Peer]
+PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА>
+Endpoint = <ВНЕШНИЙ_IP_СЕРВЕРА>:51820
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = 25
+```
+
+- `DNS` — DNS-сервер, который будет использоваться при включенном VPN.
+- `Endpoint` — реальный белый IP (или домен) сервера и его порт.
+- `AllowedIPs = 0.0.0.0/0` — заворачивать в VPN **весь** трафик (Full Tunnel). Если указать `10.0.0.0/24`, в VPN пойдет только трафик до внутренней сети (Split Tunneling).
+- `PersistentKeepalive = 25` — пинговать сервер каждые 25 секунд, чтобы домашний роутер (NAT) не закрыл сессию.
+
+**Защита файлов конфигурации от чтения другими пользователями:**
+
+```bash
+sudo chmod 600 /etc/wireguard/wg0.conf /etc/wireguard/*_private.key
+```
+
+#### Схема Site-to-Site (объединение двух локальных сетей)
+Используется для связи подсетей двух серверов напрямую (например, Сервер А с сетью `192.168.10.0/24` и Сервер Б с сетью `192.168.20.0/24`).
+
+**Конфиг Сервера А (`10.0.0.1`):**
+```ini
+[Interface]
+Address = 10.0.0.1/24
+ListenPort = 51820
+PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_СЕРВЕРА_А>
+
+[Peer]
+PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА_Б>
+AllowedIPs = 10.0.0.2/32, 192.168.20.0/24
+```
+
+**Конфиг Сервера Б (`10.0.0.2`):**
+```ini
+[Interface]
+Address = 10.0.0.2/24
+PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_СЕРВЕРА_Б>
+
+[Peer]
+PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА_А>
+Endpoint = <ВНЕШНИЙ_IP_СЕРВЕРА_А>:51820
+AllowedIPs = 10.0.0.1/32, 192.168.10.0/24
+PersistentKeepalive = 25
+```
+> **Важно:** В схеме Site-to-Site правило `masquerade` между внутренними подсетями не нужно — машины видят реальные IP друг друга.
+
+#### Управление и диагностика WireGuard
+```bash
+sudo wg-quick up wg0 # поднять интерфейс вручную
+sudo systemctl enable --now wg-quick@wg0 # добавить в автозагрузку и запустить
+sudo wg syncconf wg0 <(sudo wg-quick strip wg0) # применить правки конфига без разрыва сессий
+qrencode -t ansiutf8 < client.conf # вывести QR-код для телефона в терминал
+sudo wg show # проверить рукопожатие (latest handshake) и трафик
+ip a show wg0 # проверить IP-адрес и MTU интерфейса wg0
+ip route show # проверить маршруты до подсети 10.0.0.0/24
+sudo tcpdump -i ens33 udp port 51820 # проверить, доходят ли зашифрованные пакеты до сервера
+sudo tcpdump -i wg0 -n # посмотреть расшифрованный трафик внутри туннеля
+```
+>**Примечание:** В выводе `sudo wg show` строка `latest handshake` должна показывать время (например, `15 seconds ago`), а счетчик `transfer` должен расти в обе стороны (`received` и `sent`). Если `received` есть, а `sent` равно `0 B` — неверный ключ или закрыт порт в фаерволе.
+
+---
+
+### 3. Точечная клиентская маршрутизация (Split Tunneling)
+
+#### Вариант 1. По списку IP/подсетей (в `client.conf`)
+```ini
+[Peer]
+PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА>
+Endpoint = <ВНЕШНИЙ_IP_СЕРВЕРА>:51820
+AllowedIPs = 10.0.0.1/32, 104.16.0.0/12, 172.64.0.0/13 # в VPN пойдут только эти сети
+PersistentKeepalive = 25
+```
+
+#### Вариант 2. По доменам на Linux-клиенте (`dnsmasq` + `nftables`)
+```bash
+sudo apt install dnsmasq -y
+echo "200 vpn_table" | sudo tee -a /etc/iproute2/rt_tables # создать отдельную таблицу маршрутов
+sudo ip route add default dev wg0 table vpn_table # весь трафик этой таблицы пустить в wg0
+sudo ip rule add fwmark 0x1 table vpn_table # направлять в таблицу пакеты с меткой 0x1
+```
+
+Создать файл `/etc/dnsmasq.d/vpn-domains.conf` (после чего выполнить `sudo systemctl restart dnsmasq`):
+```ini
+server=1.1.1.1
+nftset=/ifconfig.me/https://example.com
+```
+
+Добавить динамический сет и правило маркировки в `nftables` (таблица `inet custom_firewall`):
+```nft
+set vpn_domains {
+    type ipv4_addr
+    flags dynamic,timeout
+    timeout 1h
+}
+
+chain route_mark {
+    type route hook output priority mangle; policy accept;
+    ip daddr @vpn_domains meta mark set 0x1
+}
+```
+
+---
+
+### 4. AmneziaWG (WireGuard с обфускацией против DPI)
+
+#### Установка на Ubuntu / Debian
+```bash
+sudo apt install software-properties-common python3-launchpadlib -y
+sudo add-apt-repository ppa:amnezia/ppa -y
+sudo apt update && sudo apt install amneziawg amneziawg-tools -y
+```
+
+#### Конфиг сервера (`sudo nano /etc/amnezia/amneziawg/awg0.conf`)
+```ini
+[Interface]
+Address = 10.1.0.1/24
+ListenPort = 51821
+PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_СЕРВЕРА>
+Jc = 4
+Jmin = 40
+Jmax = 70
+S1 = 15
+S2 = 20
+H1 = 1012345678
+H2 = 1023456789
+H3 = 1034567890
+H4 = 1045678901
+
+[Peer]
+PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_КЛИЕНТА>
+AllowedIPs = 10.1.0.2/32
+```
+* `Jc`, `Jmin`, `Jmax` — количество и размер мусорных пакетов перед рукопожатием.
+* `S1`, `S2` — случайная прибавка байт к пакетам инициализации.
+* `H1`–`H4` — кастомные заголовки пакетов. Все эти параметры должны 1 в 1 совпадать у сервера и клиента.
+
+#### Управление
+```bash
+awg genkey | tee private.key | awg pubkey > public.key # генерация ключей
+sudo systemctl enable --now awg-quick@awg0 # запуск и автозагрузка
+sudo awg show # статус подключений
+```
+
+---
+
+### 5. OpenVPN
+
+#### Быстрое развертывание сервера (автоматическая генерация CA и сертификатов)
+```bash
+wget https://git.io -O openvpn-install.sh
+chmod +x openvpn-install.sh
+sudo ./openvpn-install.sh # создаст сервер и готовый профиль client.ovpn
+```
+
+#### Ключевые параметры в `/etc/openvpn/server/server.conf`
+```ini
+port 1194
+proto udp # можно заменить на tcp (и порт 443), если провайдер режет UDP
+dev tun # L3-туннель (tap — для L2 с пробросом broadcast)
+server 10.8.0.0 255.255.255.0
+push "redirect-gateway def1 bypass-dhcp" # заворачивать весь трафик клиента в VPN
+push "dhcp-option DNS 1.1.1.1"
+cipher AES-256-GCM
+keepalive 10 120
+```
+
+#### Управление
+```bash
+sudo systemctl enable --now openvpn-server@server # запуск сервера
+sudo openvpn --config client.ovpn # подключение с Linux-клиента из консоли
+ip a show tun0 # проверить интерфейс
+```
+
+---
+
+### 6. Xray / VLESS + Reality (маскировка под HTTPS без домена)
+
+#### Установка и генерация ключей
+```bash
+bash -c "$(curl -L https://github.com)" @ install
+xray uuid # сгенерировать ID клиента
+xray x25519 # сгенерировать PrivateKey (для сервера) и PublicKey (для клиента)
+openssl rand -hex 8 # сгенерировать shortId (16 символов)
+```
+
+#### Конфиг сервера (`sudo nano /usr/local/etc/xray/config.json`)
+```json
+{
+  "log": { "loglevel": "warning" },
+  "inbounds": [
+    {
+      "port": 443,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "<СГЕНЕРИРОВАННЫЙ_UUID>",
+            "flow": "xtls-rprx-vision"
+          }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "show": false,
+          "dest": "microsoft.com:443",
+          "xver": 0,
+          "serverNames": ["microsoft.com", "https://microsoft.com"],
+          "privateKey": "<СГЕНЕРИРОВАННЫЙ_PRIVATE_KEY>",
+          "shortIds": ["<СГЕНЕРИРОВАННЫЙ_SHORT_ID>"]
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    { "protocol": "freedom", "tag": "direct" }
+  ]
+}
+```
+* `dest` и `serverNames` — чужой легитимный сайт с TLS 1.3, под который маскируется сервер.
+* `flow: "xtls-rprx-vision"` — убирает двойное шифрование (TLS внутри TLS).
+
+#### Проверка и запуск
+```bash
+xray run -test -config /usr/local/etc/xray/config.json # проверка синтаксиса JSON
+sudo systemctl enable --now xray # запуск и автозагрузка
+sudo journalctl -u xray -f # логи подключений в реальном времени
+```
+
+---
+
+### 7. IPSec / IKEv2 (strongSwan)
+
+#### Установка и генерация сертификатов
+```bash
+sudo apt update && sudo apt install strongswan strongswan-pki libcharon-extra-plugins -y
+
+# 1. Корневой сертификат (CA)
+pki --gen --type ed25519 --outform pem > ca-key.pem
+pki --self --ca --lifetime 3650 --in ca-key.pem --type ed25519 --dn "CN=VPN Root CA" --outform pem > ca-cert.pem
+
+# 2. Сертификат сервера (в --san указать внешний IP сервера)
+pki --gen --type ed25519 --outform pem > server-key.pem
+pki --pub --in server-key.pem --type ed25519 | pki --issue --lifetime 1825 --cacert ca-cert.pem --cakey ca-key.pem --dn "CN=<ВНЕШНИЙ_IP_СЕРВЕРА>" --san "<ВНЕШНИЙ_IP_СЕРВЕРА>" --flag serverAuth --flag ikeIntermediate --outform pem > server-cert.pem
+
+# 3. Разложить файлы по папкам strongSwan
+sudo cp ca-cert.pem /etc/ipsec.d/cacerts/
+sudo cp server-cert.pem /etc/ipsec.d/certs/
+sudo cp server-key.pem /etc/ipsec.d/private/
+```
+
+#### Конфиг туннеля (`sudo nano /etc/ipsec.conf`)
+```ini
+config setup
+    charondebug="ike 1, knl 1, cfg 0"
+    uniqueids=no
+
+conn ikev2-vpn
+    auto=add
+    compress=no
+    type=tunnel
+    keyexchange=ikev2
+    fragmentation=yes
+    forceencaps=yes
+    dpdaction=clear
+    dpddelay=300s
+    rekey=no
+    left=%any
+    leftid=<ВНЕШНИЙ_IP_СЕРВЕРА>
+    leftcert=server-cert.pem
+    leftsendcert=always
+    leftsubnet=0.0.0.0/0
+    right=%any
+    rightid=%any
+    rightauth=eap-mschapv2
+    rightsourceip=10.10.10.0/24
+    rightdns=1.1.1.1
+    eap_identity=%identity
+    ike=chacha20poly1305-sha512-curve25519-prfsha512,aes256gcm16-sha384-prfsha384-ecp384!
+    esp=chacha20poly1305-sha512,aes256gcm16-sha384!
+```
+
+> **Управление и диагностика:** Для настройки пользователей в `/etc/ipsec.secrets`, управления службой и проверки политик ядра (`ip xfrm state`) используйте стандартные директивы strongSwan. Клиенты на Windows/iOS/Android импортируют `ca-cert.pem` в хранилище доверенных сертификатов.
+
+---
+
+### 8. Интеграция в NFTables (`/etc/nftables.conf`)
+Добавьте правила в вашу таблицу `inet custom_firewall` (внешний интерфейс `ens33`):
+
+```nft
+    # 1. Входящие порты VPN (добавить в цепочку input)
+    udp dport 51820 accept          # WireGuard
+    udp dport 51821 accept          # AmneziaWG
+    udp dport 1194 accept           # OpenVPN (UDP)
+    tcp dport 443 accept            # Xray (VLESS+Reality) и OpenVPN (TCP)
+    udp dport { 500, 4500 } accept  # IPSec / IKEv2 (управление ключами и NAT-T)
+    ip protocol esp accept          # IPSec (шифрованный трафик Encapsulating Security Payload)
+
+    # 2. Доступ к SSH (порт 2222) только изнутри VPN-туннелей (добавить в цепочку input)
+    iifname { "wg0", "awg0", "tun0" } tcp dport 2222 accept
+    ip saddr 10.10.10.0/24 tcp dport 2222 accept  # IPSec не создает интерфейс (работает через xfrm)
+
+    # 3. Транзит трафика (Forward) и защита от зависания сайтов
+    chain vpn_forward {
+        type filter hook forward priority 0; policy drop;
+
+        # TCP MSS Clamping: автоматическая подгонка размера пакетов под MTU туннеля
+        # (решает проблему с бесконечной загрузкой тяжелых сайтов, особенно в IPSec)
+        tcp flags syn tcp option maxseg size set rt mtu
+
+        # Разрешить ответный трафик по уже установленным соединениям
+        ct state established,related accept
+
+        # Выход клиентов из VPN-туннелей в интернет (через внешний интерфейс ens33)
+        iifname { "wg0", "awg0", "tun0" } oifname "ens33" accept
+        ip saddr 10.10.10.0/24 oifname "ens33" accept  # для IPSec
+
+        # Связь клиентов между разными VPN-туннелями внутри сервера
+        iifname { "wg0", "awg0", "tun0" } oifname { "wg0", "awg0", "tun0" } accept
+    }
+
+    # 4. NAT (Masquerade) — подмена внутренних VPN-адресов на внешний IP сервера (ens33)
+    # Примечание: Xray работает как L5/L7 прокси от имени процесса, ему NAT не нужен
+    chain vpn_nat {
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr {
+            10.0.0.0/24,    # WireGuard (wg0)
+            10.1.0.0/24,    # AmneziaWG (awg0)
+            10.8.0.0/24,    # OpenVPN (tun0)
+            10.10.10.0/24   # IPSec / IKEv2 (strongSwan)
+        } oifname "ens33" masquerade
+    }
+```
+>**Важно:** Перед тем как закрывать внешний доступ к порту `2222` в `chain input`, убедитесь, что VPN уже работает и вы можете зайти на сервер по внутреннему адресу `ssh -p 2222 user@10.0.0.1`.
 
 ---
 
